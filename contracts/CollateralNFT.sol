@@ -7,59 +7,65 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 /**
  * @title CollateralNFT
- * @dev ERC-721 NFT representing physical collateral with lock mechanism
+ * @dev ERC-721 NFT representing physical collateral (land, house, vehicle) with lock mechanism
+ *
+ * Key Features:
+ * - Admin mints NFT after verifying physical collateral
+ * - NFT can be locked when used as loan collateral
+ * - Locked NFTs cannot be transferred
+ * - Metadata stored off-chain (IPFS) for gas efficiency
+ * - Only LendingPlatform contract can lock/unlock NFTs
  */
 contract CollateralNFT is ERC721, Ownable, ReentrancyGuard {
-    // Collateral types
-    enum CollateralType {
-        LAND,
-        HOUSE,
-        VEHICLE
-    }
-
-    // Collateral data structure
+    /**
+     * @dev Collateral data structure
+     * @param metadataURI IPFS URI containing full collateral details (type, value, documents, photos)
+     * @param locked Whether NFT is currently locked (used as loan collateral)
+     * @param loanId ID of the loan using this collateral (0 if not locked)
+     */
     struct Collateral {
-        CollateralType collateralType;
-        uint256 estimatedValue; // In Wei
-        string ipfsHash;
+        string metadataURI;
         bool locked;
         uint256 loanId;
-        uint256 mintedAt;
     }
 
-    // State variables
+    // Token ID counter (starts from 1)
     uint256 private _nextTokenId;
+
+    // Address of LendingPlatform contract (only this address can lock/unlock)
     address public lendingPlatform;
 
-    // Mappings
+    // Mapping from token ID to collateral data
     mapping(uint256 => Collateral) public collaterals;
 
     // Events
     event CollateralMinted(
         uint256 indexed tokenId,
         address indexed owner,
-        CollateralType collateralType,
-        uint256 estimatedValue
+        string metadataURI
     );
     event CollateralLocked(uint256 indexed tokenId, uint256 indexed loanId);
     event CollateralUnlocked(uint256 indexed tokenId);
     event LendingPlatformUpdated(address indexed newPlatform);
 
-    // Modifiers
+    // Modifier to restrict functions to LendingPlatform only
     modifier onlyLendingPlatform() {
-        require(
-            msg.sender == lendingPlatform,
-            "Only lending platform can call"
-        );
+        require(msg.sender == lendingPlatform, "Only lending platform");
         _;
     }
 
-    constructor() ERC721("Amanah Collateral", "ACOL") Ownable(msg.sender) {
-        _nextTokenId = 1; // Start from token ID 1
+    /**
+     * @dev Constructor sets token name and symbol
+     */
+    constructor() ERC721("Amanah Collateral", "AMAN") Ownable(msg.sender) {
+        _nextTokenId = 1; // Start token IDs from 1
     }
 
     /**
-     * @dev Set lending platform address (only owner)
+     * @dev Set the LendingPlatform contract address (admin only)
+     * @param _lendingPlatform Address of the LendingPlatform contract
+     *
+     * This must be called after deploying LendingPlatform to allow it to lock/unlock NFTs
      */
     function setLendingPlatform(address _lendingPlatform) external onlyOwner {
         require(_lendingPlatform != address(0), "Invalid address");
@@ -68,38 +74,47 @@ contract CollateralNFT is ERC721, Ownable, ReentrancyGuard {
     }
 
     /**
-     * @dev Mint new collateral NFT (only admin/owner)
+     * @dev Mint new collateral NFT (admin only)
+     * @param to Address to receive the NFT (borrower's wallet)
+     * @param metadataURI IPFS URI containing collateral metadata JSON
+     * @return tokenId The ID of the newly minted NFT
+     *
+     * Flow:
+     * 1. Borrower submits collateral documents
+     * 2. Admin verifies documents (check with BPN, notaris, etc)
+     * 3. Admin uploads metadata to IPFS
+     * 4. Admin calls this function to mint NFT
+     * 5. NFT sent to borrower's wallet
      */
     function mintCollateral(
         address to,
-        CollateralType collateralType,
-        uint256 estimatedValue,
-        string memory ipfsHash
+        string memory metadataURI
     ) external onlyOwner nonReentrant returns (uint256) {
         require(to != address(0), "Invalid recipient");
-        require(estimatedValue > 0, "Value must be positive");
-        require(bytes(ipfsHash).length > 0, "IPFS hash required");
+        require(bytes(metadataURI).length > 0, "Metadata URI required");
 
         uint256 tokenId = _nextTokenId++;
 
         _safeMint(to, tokenId);
 
         collaterals[tokenId] = Collateral({
-            collateralType: collateralType,
-            estimatedValue: estimatedValue,
-            ipfsHash: ipfsHash,
+            metadataURI: metadataURI,
             locked: false,
-            loanId: 0,
-            mintedAt: block.timestamp
+            loanId: 0
         });
 
-        emit CollateralMinted(tokenId, to, collateralType, estimatedValue);
+        emit CollateralMinted(tokenId, to, metadataURI);
 
         return tokenId;
     }
 
     /**
-     * @dev Lock collateral for a loan (only lending platform)
+     * @dev Lock collateral for a loan (LendingPlatform only)
+     * @param tokenId ID of the NFT to lock
+     * @param loanId ID of the loan using this collateral
+     *
+     * Called automatically by LendingPlatform when borrower creates loan request
+     * Locked NFTs cannot be transferred until unlocked
      */
     function lockCollateral(
         uint256 tokenId,
@@ -115,7 +130,13 @@ contract CollateralNFT is ERC721, Ownable, ReentrancyGuard {
     }
 
     /**
-     * @dev Unlock collateral after loan completion (only lending platform)
+     * @dev Unlock collateral after loan completion (LendingPlatform only)
+     * @param tokenId ID of the NFT to unlock
+     *
+     * Called automatically by LendingPlatform when:
+     * - Loan is fully repaid (COMPLETED status)
+     * - NFT becomes transferable again
+     * - Can be reused for future loans
      */
     function unlockCollateral(
         uint256 tokenId
@@ -131,6 +152,8 @@ contract CollateralNFT is ERC721, Ownable, ReentrancyGuard {
 
     /**
      * @dev Check if collateral is locked
+     * @param tokenId ID of the NFT
+     * @return bool True if locked, false otherwise
      */
     function isLocked(uint256 tokenId) external view returns (bool) {
         require(_ownerOf(tokenId) != address(0), "Token does not exist");
@@ -139,6 +162,8 @@ contract CollateralNFT is ERC721, Ownable, ReentrancyGuard {
 
     /**
      * @dev Get collateral details
+     * @param tokenId ID of the NFT
+     * @return Collateral struct containing metadata URI, lock status, and loan ID
      */
     function getCollateral(
         uint256 tokenId
@@ -148,7 +173,27 @@ contract CollateralNFT is ERC721, Ownable, ReentrancyGuard {
     }
 
     /**
+     * @dev Get metadata URI for NFT (ERC-721 standard)
+     * @param tokenId ID of the NFT
+     * @return string IPFS URI containing metadata JSON
+     *
+     * This allows NFT viewers and marketplaces to display the NFT
+     */
+    function tokenURI(
+        uint256 tokenId
+    ) public view override returns (string memory) {
+        require(_ownerOf(tokenId) != address(0), "Token does not exist");
+        return collaterals[tokenId].metadataURI;
+    }
+
+    /**
      * @dev Override transfer to prevent transfer of locked collateral
+     * @param to Recipient address
+     * @param tokenId ID of the NFT
+     * @param auth Authorized address
+     * @return address Previous owner
+     *
+     * This ensures NFT cannot be moved while being used as loan collateral
      */
     function _update(
         address to,
@@ -164,6 +209,7 @@ contract CollateralNFT is ERC721, Ownable, ReentrancyGuard {
 
     /**
      * @dev Get total number of minted collaterals
+     * @return uint256 Total supply of NFTs
      */
     function totalSupply() external view returns (uint256) {
         return _nextTokenId - 1;

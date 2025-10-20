@@ -8,17 +8,34 @@ import "./CollateralNFT.sol";
 /**
  * @title LendingPlatform
  * @dev P2P Lending platform with Murabahah compliance
+ *
+ * Features:
+ * - Multi-lender funding
+ * - Fixed Murabahah margin (Islamic finance compliant)
+ * - Automatic payment distribution
+ * - Partial funding support (admin approval)
+ * - Refund mechanism for cancelled loans
  */
 contract LendingPlatform is Ownable, ReentrancyGuard {
-    // Loan status
+    /**
+     * @dev Loan status enum
+     * PENDING: Created, waiting for funding
+     * ACTIVE: Fully funded, borrower making payments
+     * COMPLETED: All payments made, collateral unlocked
+     * DEFAULTED: Borrower failed to pay, marked by admin
+     * CANCELLED: Loan cancelled by admin, lenders can claim refund
+     */
     enum LoanStatus {
         PENDING,
         ACTIVE,
         COMPLETED,
-        DEFAULTED
+        DEFAULTED,
+        CANCELLED
     }
 
-    // Loan structure
+    /**
+     * @dev Loan data structure
+     */
     struct Loan {
         uint256 loanId;
         address borrower;
@@ -37,7 +54,9 @@ contract LendingPlatform is Ownable, ReentrancyGuard {
         uint256 dueDate; // Next payment due date
     }
 
-    // Investment structure
+    /**
+     * @dev Investment data structure
+     */
     struct Investment {
         address lender;
         uint256 amount;
@@ -75,6 +94,13 @@ contract LendingPlatform is Ownable, ReentrancyGuard {
     );
     event LoanCompleted(uint256 indexed loanId);
     event LoanDefaulted(uint256 indexed loanId);
+    event LoanCancelled(uint256 indexed loanId);
+    event PartialFundingAccepted(uint256 indexed loanId, uint256 actualAmount);
+    event RefundClaimed(
+        uint256 indexed loanId,
+        address indexed lender,
+        uint256 amount
+    );
     event PlatformFeeUpdated(uint256 newFeeRate);
 
     constructor(address _collateralNFT) Ownable(msg.sender) {
@@ -94,12 +120,16 @@ contract LendingPlatform is Ownable, ReentrancyGuard {
 
     /**
      * @dev Create loan request (borrower)
+     * @param collateralTokenId ID of the NFT collateral
+     * @param principal Amount to borrow in Wei
+     * @param marginRate Annual margin rate in basis points (1500 = 15%)
+     * @param duration Loan duration in months (1-60)
      */
     function createLoanRequest(
         uint256 collateralTokenId,
         uint256 principal,
-        uint256 marginRate, // Annual rate in basis points (1500 = 15%)
-        uint256 duration // Duration in months
+        uint256 marginRate,
+        uint256 duration
     ) external nonReentrant returns (uint256) {
         // Validations
         require(principal > 0, "Principal must be positive");
@@ -161,6 +191,7 @@ contract LendingPlatform is Ownable, ReentrancyGuard {
 
     /**
      * @dev Fund a loan (lender)
+     * @param loanId ID of the loan to fund
      */
     function fundLoan(uint256 loanId) external payable nonReentrant {
         Loan storage loan = loans[loanId];
@@ -195,7 +226,7 @@ contract LendingPlatform is Ownable, ReentrancyGuard {
         if (loan.totalFunded == loan.principal) {
             loan.status = LoanStatus.ACTIVE;
             loan.fundedAt = block.timestamp;
-            loan.dueDate = block.timestamp + 30 days; // First payment due in 30 days
+            loan.dueDate = block.timestamp + 30 days;
 
             // Transfer funds to borrower (minus platform fee)
             uint256 platformFee = (loan.principal * platformFeeRate) / 10000;
@@ -209,6 +240,8 @@ contract LendingPlatform is Ownable, ReentrancyGuard {
 
     /**
      * @dev Make monthly payment (borrower)
+     * @param loanId ID of the loan
+     * @param paymentNumber Payment number (1 to duration)
      */
     function makePayment(
         uint256 loanId,
@@ -260,6 +293,9 @@ contract LendingPlatform is Ownable, ReentrancyGuard {
 
     /**
      * @dev Mark loan as defaulted (only owner/admin)
+     * @param loanId ID of the loan to mark as defaulted
+     *
+     * Used when borrower fails to make payments
      */
     function markAsDefault(uint256 loanId) external onlyOwner {
         Loan storage loan = loans[loanId];
@@ -270,6 +306,120 @@ contract LendingPlatform is Ownable, ReentrancyGuard {
         loan.status = LoanStatus.DEFAULTED;
 
         emit LoanDefaulted(loanId);
+    }
+
+    /**
+     * @dev Accept partial funding and activate loan (admin only)
+     * @param loanId ID of the loan to accept partial funding for
+     *
+     * Used when loan doesn't reach 100% funding but admin approves it.
+     * Updates principal to match actual funded amount and activates the loan.
+     *
+     */
+    function acceptPartialFunding(
+        uint256 loanId
+    ) external onlyOwner nonReentrant {
+        Loan storage loan = loans[loanId];
+
+        require(loan.loanId != 0, "Loan does not exist");
+        require(loan.status == LoanStatus.PENDING, "Loan not pending");
+        require(loan.totalFunded > 0, "No funding yet");
+        require(loan.totalFunded < loan.principal, "Already fully funded");
+
+        // Update principal to actual funded amount
+        uint256 actualFunded = loan.totalFunded;
+
+        // Recalculate margin proportionally
+        // Keep the same margin rate but apply to new principal
+        uint256 newMargin = (actualFunded * loan.margin) / loan.principal;
+
+        loan.principal = actualFunded;
+        loan.margin = newMargin;
+        loan.totalRepayment = actualFunded + newMargin;
+        loan.monthlyPayment = loan.totalRepayment / loan.duration;
+
+        // Recalculate share percentages based on new principal
+        Investment[] storage investments = loanInvestments[loanId];
+        for (uint256 i = 0; i < investments.length; i++) {
+            investments[i].sharePercentage =
+                (investments[i].amount * 10000) /
+                actualFunded;
+        }
+
+        // Activate loan
+        loan.status = LoanStatus.ACTIVE;
+        loan.fundedAt = block.timestamp;
+        loan.dueDate = block.timestamp + 30 days;
+
+        // Transfer to borrower (minus platform fee)
+        uint256 platformFee = (actualFunded * platformFeeRate) / 10000;
+        uint256 amountToBorrower = actualFunded - platformFee;
+
+        payable(loan.borrower).transfer(amountToBorrower);
+
+        emit PartialFundingAccepted(loanId, actualFunded);
+    }
+
+    /**
+     * @dev Cancel loan and enable refunds (admin only)
+     * @param loanId ID of the loan to cancel
+     *
+     * Used when loan doesn't reach funding target and should be cancelled.
+     * Lenders can then claim refunds, and collateral is unlocked.
+     */
+    function cancelLoan(uint256 loanId) external onlyOwner {
+        Loan storage loan = loans[loanId];
+
+        require(loan.loanId != 0, "Loan does not exist");
+        require(loan.status == LoanStatus.PENDING, "Loan not pending");
+
+        loan.status = LoanStatus.CANCELLED;
+
+        // Unlock collateral
+        collateralNFT.unlockCollateral(loan.collateralTokenId);
+
+        emit LoanCancelled(loanId);
+    }
+
+    /**
+     * @dev Claim refund for cancelled loan
+     * @param loanId ID of the cancelled loan
+     *
+     * Lenders can get their ETH back if loan is cancelled by admin.
+     * Each lender can only claim once.
+     */
+    function claimRefund(uint256 loanId) external nonReentrant {
+        Loan storage loan = loans[loanId];
+
+        require(loan.loanId != 0, "Loan does not exist");
+        require(loan.status == LoanStatus.CANCELLED, "Loan not cancelled");
+
+        // Find caller's investment
+        Investment[] storage investments = loanInvestments[loanId];
+        uint256 refundAmount = 0;
+        uint256 investmentIndex = 0;
+        bool found = false;
+
+        // Look for lender's investment (regardless of amount)
+        for (uint256 i = 0; i < investments.length; i++) {
+            if (investments[i].lender == msg.sender) {
+                refundAmount = investments[i].amount;
+                investmentIndex = i;
+                found = true;
+                break;
+            }
+        }
+
+        require(found, "No investment found");
+        require(refundAmount > 0, "Already refunded");
+
+        // Mark as refunded (set amount to 0)
+        investments[investmentIndex].amount = 0;
+
+        // Transfer refund
+        payable(msg.sender).transfer(refundAmount);
+
+        emit RefundClaimed(loanId, msg.sender, refundAmount);
     }
 
     /**
