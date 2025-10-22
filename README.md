@@ -5,12 +5,12 @@ Platform P2P Lending Syariah berbasis Blockchain pertama di Indonesia.
 ## 🚀 Deployed Contracts (Sepolia Testnet)
 
 ### **CollateralNFT**
-- **Address:** `0x3Dd356D0ea9420FA7643ab057db3F4A132d68397`
-- **Etherscan:** https://sepolia.etherscan.io/address/0x3Dd356D0ea9420FA7643ab057db3F4A132d68397#code
+- **Address:** `0xd92918c625BFBCA800b67147DDC95965d37832e2`
+- **Etherscan:** https://sepolia.etherscan.io/address/0xd92918c625BFBCA800b67147DDC95965d37832e2#code
 
 ### **LendingPlatform**
-- **Address:** `0x8BEfed2B1657e08e9Db59967B4db3B135aF651d7`
-- **Etherscan:** https://sepolia.etherscan.io/address/0x8BEfed2B1657e08e9Db59967B4db3B135aF651d7#code
+- **Address:** `0x1f634C859Ee0d915Fe4472227f4e3a02061ccD66`
+- **Etherscan:** https://sepolia.etherscan.io/address/0x1f634C859Ee0d915Fe4472227f4e3a02061ccD66#code
 
 ---
 
